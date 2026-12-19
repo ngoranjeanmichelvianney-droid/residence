@@ -1,7 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import Header from "@/components/Header";
 import ConfirmerPresence from "@/components/ConfirmerPresence";
-import BoutonPayerReservation from "@/components/BoutonPayerReservation";
 import BoutonRecu from "@/components/BoutonRecu";
 import TerminerSejour from "@/components/TerminerSejour";
 import VerificationAvisEnAttente from "@/components/VerificationAvisEnAttente";
@@ -50,17 +49,13 @@ export default async function MesReservationsPage() {
 
   const libelleStatut = {
     en_attente: { texte: "En attente de validation du propriétaire", classe: "text-jaune-600" },
-    en_attente_paiement: { texte: "Validée — paiement requis", classe: "text-bleu-600" },
-    confirmee: { texte: "Confirmée", classe: "text-bleu-600" },
+    confirmee: { texte: "Confirmée — paiement sur place à votre arrivée", classe: "text-bleu-600" },
   };
 
   return (
     <>
       <Header />
 
-      {/* Filet de sécurité : si le propriétaire a terminé une réservation
-          depuis son dashboard pendant que le client n'était pas là, la modal
-          de notation apparaît ici, à la prochaine visite du client. */}
       <VerificationAvisEnAttente clientId={client.id} />
 
       <div className="max-w-3xl mx-auto px-4 py-10">
@@ -78,6 +73,7 @@ export default async function MesReservationsPage() {
                 const telephone = r.residences?.proprietaires?.telephone;
                 const nomProprietaire = r.residences?.proprietaires?.nom;
                 const statutInfo = libelleStatut[r.statut];
+                const afficherContact = r.statut === "confirmee" || r.paye;
 
                 return (
                   <div
@@ -91,6 +87,7 @@ export default async function MesReservationsPage() {
                             src={r.residences.images[0]}
                             alt={r.residences.titre}
                             fill
+                            sizes="80px"
                             className="object-cover"
                           />
                         )}
@@ -101,6 +98,10 @@ export default async function MesReservationsPage() {
                         </p>
                         <p className="text-sm text-anthracite-400">
                           Du {r.date_arrivee} au {r.date_depart}
+                        </p>
+                        <p className="text-sm text-anthracite-500">
+                          {r.paye ? "Payé" : "À payer sur place"} :{" "}
+                          {Number(r.montant ?? 0).toLocaleString("fr-FR")} FCFA
                         </p>
                         {statutInfo && (
                           <p className={`text-xs font-semibold mt-1 ${statutInfo.classe}`}>
@@ -118,16 +119,7 @@ export default async function MesReservationsPage() {
                       )}
                     </div>
 
-                    {r.statut === "en_attente_paiement" && (
-                      <div className="mt-3 pt-3 border-t border-anthracite-100">
-                        <BoutonPayerReservation
-                          reservationId={r.id}
-                          montant={r.montant}
-                        />
-                      </div>
-                    )}
-
-                    {r.paye && (
+                    {afficherContact && (
                       <div className="mt-3 pt-3 border-t border-anthracite-100">
                         {telephone ? (
                           <div className="flex items-center gap-2 text-sm">
@@ -154,23 +146,17 @@ export default async function MesReservationsPage() {
                       </div>
                     )}
 
-                    {r.paye && (
-                      <div className="mt-3 pt-3 border-t border-anthracite-100 flex flex-wrap items-center gap-3">
-                        <Link
-                          href={`/reservation/confirmation/${r.id}`}
-                          className="inline-flex items-center gap-2 border border-anthracite-200 text-anthracite-800 hover:border-anthracite-400 font-medium text-sm px-4 py-2 rounded-md transition"
-                        >
-                          <FileText size={16} />
-                          Détails
-                        </Link>
-                        <BoutonRecu reservationId={r.id} paye={r.paye} />
-                      </div>
-                    )}
+                    <div className="mt-3 pt-3 border-t border-anthracite-100 flex flex-wrap items-center gap-3">
+                      <Link
+                        href={`/reservation/confirmation/${r.id}`}
+                        className="inline-flex items-center gap-2 border border-anthracite-200 text-anthracite-800 hover:border-anthracite-400 font-medium text-sm px-4 py-2 rounded-md transition"
+                      >
+                        <FileText size={16} />
+                        Détails
+                      </Link>
+                      {r.paye && <BoutonRecu reservationId={r.id} paye={r.paye} />}
+                    </div>
 
-                    {/* Le client peut lui-même signaler la fin de son séjour,
-                        mais seulement après avoir confirmé sa présence — pas
-                        de sens de "libérer" une résidence pas encore occupée.
-                        La modal de notation s'ouvre alors immédiatement. */}
                     {r.statut === "confirmee" && r.presence_confirmee_at && (
                       <div className="mt-3 pt-3 border-t border-anthracite-100">
                         <TerminerSejour reservation={r} clientId={client.id} />
@@ -200,6 +186,7 @@ export default async function MesReservationsPage() {
                         src={r.residences.images[0]}
                         alt={r.residences.titre}
                         fill
+                        sizes="80px"
                         className="object-cover"
                       />
                     )}
@@ -214,18 +201,16 @@ export default async function MesReservationsPage() {
                   </div>
                 </div>
 
-                {r.paye && (
-                  <div className="mt-3 pt-3 border-t border-anthracite-100 flex flex-wrap items-center gap-3">
-                    <Link
-                      href={`/reservation/confirmation/${r.id}`}
-                      className="inline-flex items-center gap-2 border border-anthracite-200 text-anthracite-800 hover:border-anthracite-400 font-medium text-sm px-4 py-2 rounded-md transition"
-                    >
-                      <FileText size={16} />
-                      Détails
-                    </Link>
-                    <BoutonRecu reservationId={r.id} paye={r.paye} />
-                  </div>
-                )}
+                <div className="mt-3 pt-3 border-t border-anthracite-100 flex flex-wrap items-center gap-3">
+                  <Link
+                    href={`/reservation/confirmation/${r.id}`}
+                    className="inline-flex items-center gap-2 border border-anthracite-200 text-anthracite-800 hover:border-anthracite-400 font-medium text-sm px-4 py-2 rounded-md transition"
+                  >
+                    <FileText size={16} />
+                    Détails
+                  </Link>
+                  {r.paye && <BoutonRecu reservationId={r.id} paye={r.paye} />}
+                </div>
               </div>
             ))}
           </div>

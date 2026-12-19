@@ -104,8 +104,9 @@ export default function ReserverResidence({
           Demande envoyée !
         </p>
         <p>
-          Le propriétaire doit valider votre demande. Une fois validée, vous
-          pourrez procéder au paiement depuis « Mes réservations ».
+          Le propriétaire a été prévenu et doit valider votre demande. Vous
+          recevrez un email de confirmation. Le paiement se fera sur place, à
+          votre arrivée.
         </p>
       </div>
     );
@@ -140,13 +141,18 @@ export default function ReserverResidence({
       </div>
 
       {nuits > 0 && (
-        <div className="bg-bleu-50 border border-bleu-100 rounded-md px-4 py-3 flex items-center justify-between">
-          <span className="text-sm text-anthracite-600">
-            {nuits} nuit{nuits > 1 ? "s" : ""} × {prixNuit.toLocaleString("fr-FR")} FCFA
-          </span>
-          <span className="font-bold text-bleu-600">
-            {montant.toLocaleString("fr-FR")} FCFA
-          </span>
+        <div className="bg-bleu-50 border border-bleu-100 rounded-md px-4 py-3">
+          <div className="flex items-center justify-between">
+            <span className="text-sm text-anthracite-600">
+              {nuits} nuit{nuits > 1 ? "s" : ""} × {prixNuit.toLocaleString("fr-FR")} FCFA
+            </span>
+            <span className="font-bold text-bleu-600">
+              {montant.toLocaleString("fr-FR")} FCFA
+            </span>
+          </div>
+          <p className="text-xs text-anthracite-500 mt-1">
+            À payer sur place, à votre arrivée.
+          </p>
         </div>
       )}
 

@@ -8,8 +8,9 @@ import NoteResidence from "./NoteResidence";
 
 export default function ResidenceCard({ residence }) {
   const [index, setIndex] = useState(0);
-  const images = residence.images?.length > 0 ? residence.images : [];
+  const images = (residence.images || []).filter(Boolean);
   const indisponible = residence.disponible === false;
+  const currentImage = images[index] ?? images[0];
 
   function prev(e) {
     e.preventDefault();
@@ -20,19 +21,20 @@ export default function ResidenceCard({ residence }) {
   function next(e) {
     e.preventDefault();
     e.stopPropagation();
-    setIndex((i) => (i === images.length - 1 ? 0 : i - 1));
+    setIndex((i) => (i === images.length - 1 ? 0 : i + 1));
   }
 
   return (
     <div className="group bg-white rounded-2xl overflow-hidden border border-anthracite-100 shadow-sm hover:shadow-xl transition-all duration-300 hover:-translate-y-1">
       <Link href={`/residences/${residence.id}`} className="block">
         <div className="relative h-48 sm:h-56 bg-anthracite-100 overflow-hidden">
-          {images.length > 0 ? (
+          {currentImage ? (
             <>
               <Image
-                src={images[index]}
+                src={currentImage}
                 alt={residence.titre}
                 fill
+                sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                 className={`object-cover transition-transform duration-500 group-hover:scale-105 ${
                   indisponible ? "grayscale opacity-70" : ""
                 }`}

@@ -1,16 +1,15 @@
+// app/reservation/confirmation/[id]/page.js
 import { createClient } from "@/lib/supabase/server";
 import Header from "@/components/Header";
-import BoutonRecu from "@/components/BoutonRecu";
 import Link from "next/link";
-import { CheckCircle2, Clock, MapPin, MessageCircle } from "lucide-react";
-import { envoyerEmail, emailConfirmationPaiement } from "@/lib/email";
+import { CheckCircle2, Clock, MapPin, MessageCircle, XCircle } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
-export default async function ConfirmationPage({ params, searchParams }) {
+export default async function ConfirmationPage({ params }) {
   const supabase = createClient();
 
-  let { data: reservation } = await supabase
+  const { data: reservation } = await supabase
     .from("reservations")
     .select("*, residences(id, titre, adresse, proprietaires(nom)), clients(nom, email)")
     .eq("id", params.id)
@@ -30,91 +29,49 @@ export default async function ConfirmationPage({ params, searchParams }) {
     );
   }
 
-  const statutRetour = searchParams?.status;
-  const referenceRetour = searchParams?.reference;
-
-  const paiementConfirmeParRetour =
-    statutRetour === "completed" || statutRetour === "success";
-
-  // Filet de sécurité : si le webhook GeniusPay n'est pas encore arrivé quand
-  // le client revient sur cette page après paiement, on marque la réservation
-  // comme payée ici. On envoie alors le même email de confirmation que le
-  // webhook envoie normalement, pour ne pas laisser le client sans reçu.
-  if (!reservation.paye && paiementConfirmeParRetour) {
-    const referenceValide =
-      !reservation.reference_paiement || reservation.reference_paiement === referenceRetour;
-
-    if (referenceValide) {
-      await supabase
-        .from("reservations")
-        .update({
-          paye: true,
-          paye_at: new Date().toISOString(),
-          statut: "confirmee",
-        })
-        .eq("id", reservation.id);
-
-      await supabase
-        .from("residences")
-        .update({ disponible: false })
-        .eq("id", reservation.residence_id);
-
-      const { data: reservationMaj } = await supabase
-        .from("reservations")
-        .select("*, residences(id, titre, adresse, proprietaires(nom)), clients(nom, email)")
-        .eq("id", reservation.id)
-        .single();
-
-      reservation = reservationMaj;
-
-      const emailClient = reservation?.clients?.email;
-
-      if (emailClient) {
-        const { data: conversation } = await supabase
-          .from("conversations")
-          .select("id")
-          .eq("residence_id", reservation.residence_id)
-          .eq("client_id", reservation.client_id)
-          .maybeSingle();
-
-        const lienConversation = conversation
-          ? `${process.env.NEXT_PUBLIC_SITE_URL}/mes-messages/${conversation.id}`
-          : `${process.env.NEXT_PUBLIC_SITE_URL}/api/messages/conversation/creer-et-rediriger?residenceId=${reservation.residence_id}`;
-
-        const { sujet, html } = emailConfirmationPaiement({
-          nomClient: reservation.clients.nom,
-          titreResidence: reservation.residences?.titre || "votre résidence",
-          dateArrivee: new Date(reservation.date_arrivee).toLocaleDateString("fr-FR"),
-          dateDepart: new Date(reservation.date_depart).toLocaleDateString("fr-FR"),
-          montant: reservation.montant,
-          lienConversation,
-        });
-
-        envoyerEmail({ destinataire: emailClient, sujet, html }).catch((err) =>
-          console.error("Erreur envoi email confirmation paiement (fallback page) :", err)
-        );
-      }
-    }
-  }
-
   const residence = reservation.residences;
   const proprietaireNom = residence?.proprietaires?.nom;
+
+  const refusee = reservation.statut === "refusee";
+  const confirmee =
+    reservation.statut === "confirmee" || reservation.statut === "terminee";
+  const enAttente = !refusee && !confirmee;
 
   return (
     <>
       <Header />
       <div className="max-w-lg mx-auto px-4 py-16">
-        {reservation.paye ? (
+        {confirmee ? (
           <div className="text-center mb-8">
             <div className="w-16 h-16 bg-bleu-50 rounded-full flex items-center justify-center mx-auto mb-4">
               <CheckCircle2 size={32} className="text-bleu-600" />
             </div>
             <h1 className="text-xl font-bold text-anthracite-800 mb-1">
-              Paiement confirmé !
+              Réservation confirmée !
             </h1>
             <p className="text-sm text-anthracite-500">
-              Votre réservation est validée, aucune autre étape n&apos;est nécessaire.
+              Le propriétaire a validé votre demande. Vous réglerez le séjour sur place,
+              à votre arrivée.
             </p>
+          </div>
+        ) : refusee ? (
+          <div className="text-center mb-8">
+            <div className="w-16 h-16 bg-rouge-50 rounded-full flex items-center justify-center mx-auto mb-4">
+              <XCircle size={32} className="text-rouge-500" />
+            </div>
+            <h1 className="text-xl font-bold text-anthracite-800 mb-1">
+              Demande non retenue
+            </h1>
+            <p className="text-sm text-anthracite-500">
+              Le propriétaire n&apos;a pas pu retenir votre demande. Vous pouvez consulter
+              d&apos;autres résidences.
+            </p>
+            <Link
+              href="/residences"
+              className="inline-block mt-4 bg-bleu-600 hover:bg-bleu-700 text-white font-semibold px-4 py-2 rounded-md transition"
+            >
+              Voir les résidences
+            </Link>
           </div>
         ) : (
           <div className="text-center mb-8">
@@ -122,10 +79,11 @@ export default async function ConfirmationPage({ params, searchParams }) {
               <Clock size={32} className="text-jaune-500" />
             </div>
             <h1 className="text-xl font-bold text-anthracite-800 mb-1">
-              Traitement du paiement en cours...
+              Demande envoyée !
             </h1>
             <p className="text-sm text-anthracite-500">
-              Actualisez cette page dans quelques instants si la confirmation n&apos;apparaît pas.
+              Le propriétaire a été prévenu. Vous recevrez un email dès qu&apos;il aura
+              validé votre demande. Le paiement se fera sur place.
             </p>
           </div>
         )}
@@ -151,28 +109,22 @@ export default async function ConfirmationPage({ params, searchParams }) {
               </strong>
             </p>
             <p className="mt-1">
-              Montant payé :{" "}
+              Montant à payer sur place :{" "}
               <strong className="text-bleu-600">
-                {reservation.montant?.toLocaleString("fr-FR")} FCFA
+                {Number(reservation.montant ?? 0).toLocaleString("fr-FR")} FCFA
               </strong>
             </p>
           </div>
 
-          {reservation.paye && (
-            <>
-              <div className="border-t border-anthracite-100 pt-3">
-                <p className="text-xs text-anthracite-500 mb-2">
-                  Pour toute question ou précision sur votre arrivée, contactez
-                  {proprietaireNom ? ` ${proprietaireNom}` : " le propriétaire"} directement
-                  via la messagerie HomTesti.
-                </p>
-                <ContacterProprietaireBouton residenceId={residence?.id} />
-              </div>
-
-              <div className="border-t border-anthracite-100 pt-3">
-                <BoutonRecu reservationId={reservation.id} paye={reservation.paye} />
-              </div>
-            </>
+          {!refusee && (
+            <div className="border-t border-anthracite-100 pt-3">
+              <p className="text-xs text-anthracite-500 mb-2">
+                Pour toute question sur votre arrivée, contactez
+                {proprietaireNom ? ` ${proprietaireNom}` : " le propriétaire"} directement
+                via la messagerie HomTesti.
+              </p>
+              <ContacterProprietaireBouton residenceId={residence?.id} />
+            </div>
           )}
         </div>
 

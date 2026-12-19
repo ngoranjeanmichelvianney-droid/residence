@@ -1,23 +1,52 @@
 // app/api/paiement/creer/route.js
 import { NextResponse } from "next/server";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
-import { creerPaiementGenius } from "@/lib/geniuspay";
+import { envoyerEmail, emailNouvelleDemandeReservation } from "@/lib/email";
+
+const DATE_ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+const supabaseAdmin = createAdminClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
 
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { residenceId, dateArrivee, dateDepart, message } = body;
+    const { residenceId, message } = body;
 
-    if (!residenceId || !dateArrivee || !dateDepart) {
+    if (!residenceId || !body.dateArrivee || !body.dateDepart) {
       return NextResponse.json(
         { message: "Champs manquants (residenceId, dateArrivee, dateDepart requis)." },
         { status: 400 }
       );
     }
 
+    const dateArrivee = String(body.dateArrivee).slice(0, 10);
+    const dateDepart = String(body.dateDepart).slice(0, 10);
+
+    if (!DATE_ISO.test(dateArrivee) || !DATE_ISO.test(dateDepart)) {
+      return NextResponse.json({ message: "Format de date invalide." }, { status: 400 });
+    }
+
+    const aujourdhui = new Date().toISOString().slice(0, 10);
+    if (dateArrivee < aujourdhui) {
+      return NextResponse.json(
+        { message: "La date d'arrivée ne peut pas être dans le passé." },
+        { status: 400 }
+      );
+    }
+    if (dateDepart <= dateArrivee) {
+      return NextResponse.json(
+        { message: "La date de départ doit être après la date d'arrivée." },
+        { status: 400 }
+      );
+    }
+
     const supabase = createClient();
 
-    // 1. Vérifier que l'utilisateur est connecté
+    // 1. Utilisateur connecté
     const {
       data: { user },
       error: authError,
@@ -27,10 +56,10 @@ export async function POST(request) {
       return NextResponse.json({ message: "Non authentifié." }, { status: 401 });
     }
 
-    // 2. Récupérer la fiche client liée à cet utilisateur (clients.auth_id = user.id)
+    // 2. Fiche client
     const { data: clientRow, error: clientError } = await supabase
       .from("clients")
-      .select("id, nom, telephone")
+      .select("id, nom, telephone, email")
       .eq("auth_id", user.id)
       .single();
 
@@ -41,10 +70,10 @@ export async function POST(request) {
       );
     }
 
-    // 3. Récupérer la résidence pour le prix et la disponibilité
+    // 3. Résidence
     const { data: residence, error: residenceError } = await supabase
       .from("residences")
-      .select("id, prix_nuit, disponible")
+      .select("id, disponible, titre, proprietaire_id")
       .eq("id", residenceId)
       .single();
 
@@ -56,38 +85,55 @@ export async function POST(request) {
       return NextResponse.json({ message: "Résidence indisponible." }, { status: 400 });
     }
 
-    // 4. Calculer le montant
-    const nuits = Math.round(
-      (new Date(dateDepart) - new Date(dateArrivee)) / (1000 * 60 * 60 * 24)
-    );
+    // 4. Prix calculé par la base
+    const { data: prix, error: prixError } = await supabase
+      .rpc("calculer_prix", {
+        p_residence: residenceId,
+        p_arrivee: dateArrivee,
+        p_depart: dateDepart,
+      })
+      .single();
 
-    if (nuits <= 0) {
+    if (prixError || !prix || !(Number(prix.montant_total) > 0)) {
+      console.error("Erreur calculer_prix :", prixError, prix);
       return NextResponse.json(
-        { message: "La date de départ doit être après la date d'arrivée." },
-        { status: 400 }
+        { message: "Impossible de calculer le prix de ce séjour." },
+        { status: 500 }
       );
     }
 
-    const montant = nuits * residence.prix_nuit;
+    const montant = Number(prix.montant_total);
 
-    // 5. Créer la réservation, statut "en_attente_paiement" avant paiement
-    const { data: reservation, error: insertError } = await supabase
+    // 5. Créer la réservation (paiement sur place)
+    const { data: reservation, error: insertError } = await supabaseAdmin
       .from("reservations")
       .insert({
         residence_id: residenceId,
         client_id: clientRow.id,
         client_nom: clientRow.nom,
         client_telephone: clientRow.telephone,
-        client_email: user.email,
+        client_email: clientRow.email || user.email || null,
         date_arrivee: dateArrivee,
         date_depart: dateDepart,
         message: message || null,
+        nuits: prix.nuits,
+        montant_brut: prix.montant_brut,
+        montant_reduction: prix.montant_reduction,
         montant,
-        statut: "en_attente_paiement",
+        statut: "en_attente",
         paye: false,
+        methode_paiement: "sur_place",
       })
       .select()
       .single();
+
+    // 23P01 = contrainte anti-chevauchement
+    if (insertError?.code === "23P01") {
+      return NextResponse.json(
+        { message: "Ces dates ne sont plus disponibles pour cette résidence." },
+        { status: 409 }
+      );
+    }
 
     if (insertError || !reservation) {
       console.error("Erreur création réservation :", insertError);
@@ -97,57 +143,33 @@ export async function POST(request) {
       );
     }
 
-    // 6. Initier le paiement GeniusPay
-    // On utilise l'origine réelle de la requête en priorité (fonctionne en local
-    // ET en prod sans dépendre d'une variable d'env à tenir à jour manuellement).
-    const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin;
-
-    // On redirige vers la page de confirmation, qui vérifie elle-même le
-    // paiement auprès de GeniusPay à l'affichage (ne dépend pas d'un webhook).
-    const successUrl = `${baseUrl}/reservation/confirmation/${reservation.id}`;
-    const errorUrl = `${baseUrl}/reserver/${residenceId}?erreur=paiement`;
-
-    let paiement;
+    // 6. Prévenir le propriétaire par email (n'empêche jamais la réservation)
     try {
-      paiement = await creerPaiementGenius({
-        montant,
-        clientNom: clientRow.nom,
-        clientTelephone: clientRow.telephone,
-        reservationId: reservation.id,
-        successUrl,
-        errorUrl,
-      });
-    } catch (geniusError) {
-      await supabase.from("reservations").delete().eq("id", reservation.id);
-      console.error("Erreur GeniusPay :", geniusError);
-      return NextResponse.json(
-        { message: geniusError.message || "Erreur lors de l'initiation du paiement." },
-        { status: 502 }
-      );
-    }
+      const { data: proprio } = await supabaseAdmin
+        .from("proprietaires")
+        .select("nom, email")
+        .eq("id", residence.proprietaire_id)
+        .single();
 
-    // 7. Sauvegarder la référence de paiement
-    if (paiement?.reference) {
-      await supabase
-        .from("reservations")
-        .update({ reference_paiement: paiement.reference })
-        .eq("id", reservation.id);
-    }
-
-    // 8. Renvoyer le lien de paiement au frontend
-    // IMPORTANT : GeniusPay renvoie le champ "checkout_url", pas "payment_link".
-    if (!paiement?.checkout_url) {
-      console.error("Réponse GeniusPay sans checkout_url :", paiement);
-      await supabase.from("reservations").delete().eq("id", reservation.id);
-      return NextResponse.json(
-        { message: "Lien de paiement introuvable dans la réponse GeniusPay." },
-        { status: 502 }
-      );
+      if (proprio?.email) {
+        const { sujet, html } = emailNouvelleDemandeReservation({
+          nomProprietaire: proprio.nom,
+          titreResidence: residence.titre,
+          dateArrivee,
+          dateDepart,
+          nomClient: clientRow.nom,
+          telephoneClient: clientRow.telephone,
+          montant,
+        });
+        await envoyerEmail({ destinataire: proprio.email, sujet, html });
+      }
+    } catch (emailErr) {
+      console.error("Email propriétaire non envoyé :", emailErr);
     }
 
     return NextResponse.json({
-      paymentLink: paiement.checkout_url,
       reservationId: reservation.id,
+      redirectUrl: `/reservation/confirmation/${reservation.id}`,
     });
   } catch (err) {
     console.error("Erreur /api/paiement/creer :", err);

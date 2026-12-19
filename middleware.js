@@ -40,6 +40,24 @@ export async function middleware(request) {
     return NextResponse.redirect(url);
   }
 
+  // Client connecté dont l'email n'est pas encore vérifié : on l'envoie saisir son code.
+  // Les propriétaires et les admins ne sont pas concernés (ils n'ont pas de ligne dans "clients").
+  if (user && (path.startsWith("/profil") || path.startsWith("/mes-reservations"))) {
+    const { data: client } = await supabase
+      .from("clients")
+      .select("email_verifie_at")
+      .eq("auth_id", user.id)
+      .maybeSingle();
+
+    if (client && !client.email_verifie_at) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/auth/verifier";
+      url.search = "";
+      url.searchParams.set("redirect", path);
+      return NextResponse.redirect(url);
+    }
+  }
+
   return response;
 }
 
